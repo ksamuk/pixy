@@ -303,8 +303,9 @@ def main() -> None:  # noqa: C901
         default=False,
         help=(
             "Include Tajima's D aggregation components in the Tajima's D output table. "
-            "This adds tajima_d_s_counts, a comma-separated list of "
-            "observed_alleles:segregating_sites pairs that can be summed across windows. "
+            "This adds tajima_d_components, formatted nsum=<int>,mut=<int> (the summed "
+            "observed allele count and total mutation count), which can be summed across "
+            "windows together with no_sites. "
             "Defaults to False."
         ),
         required=False,

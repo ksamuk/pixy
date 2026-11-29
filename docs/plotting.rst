@@ -11,37 +11,46 @@ The output files created by pixy are in wide format by default. Plotting in the 
 .. code:: r
 
     # Convert a set of pixy output files to a single long-format data frame.
-    # Handles both single-population stats (pi, watterson_theta, tajima_d) and
-    # pairwise stats (dxy, fst).
+    # Files that are not pixy output (e.g. logs) are skipped.
     pixy_to_long <- function(pixy_files) {
 
-      single_pop_stats <- c("pi", "watterson_theta", "tajima_d")
-      pixy_df <- list()
+      # The statistic is the end of the file name, after the output prefix
+      # (e.g. "my_run_watterson_theta.txt" -> "watterson_theta")
+      stat_pattern <- "^.*_(pi|dxy|fst|watterson_theta|tajima_d)\\.txt$"
 
-      for (i in seq_along(pixy_files)) {
+      # Columns that appear in more than one file (e.g. count_diffs is in both
+      # the pi and dxy files). These are prefixed with the file type
+      # (e.g. pi_count_diffs, dxy_count_diffs) so they stay distinct.
+      shared_cols <- c("no_sites", "count_diffs", "count_comparisons",
+                       "count_missing", "raw_watterson_theta")
 
-        # Extract the suffix from filenames like "pixy_watterson_theta.txt"
-        stat_file_type <- sub("\\.txt$", "",
-                              sub("^.*?_", "", basename(pixy_files[i])))
+      read_pixy_file <- function(file) {
+        stat_type <- sub(stat_pattern, "\\1", basename(file))
+        df <- read_delim(file, delim = "\t", show_col_types = FALSE)
 
-        df <- read_delim(pixy_files[i], delim = "\t")
-
-        if (stat_file_type %in% single_pop_stats) {
-          df <- df %>%
-            gather(-pop, -window_pos_1, -window_pos_2, -chromosome,
-                   key = "statistic", value = "value") %>%
-            rename(pop1 = pop) %>%
-            mutate(pop2 = NA)
-        } else {
-          df <- df %>%
-            gather(-pop1, -pop2, -window_pos_1, -window_pos_2, -chromosome,
-                   key = "statistic", value = "value")
+        # Single-population files have one pop column
+        if ("pop" %in% names(df)) {
+          df <- df %>% rename(pop1 = pop) %>%
+            mutate(pop2 = NA_character_, .after = pop1)
         }
 
-        pixy_df[[i]] <- df
+        # Split the --tajima_components text column into numeric columns
+        if ("tajima_d_components" %in% names(df)) {
+          df <- df %>%
+            extract(tajima_d_components, c("tajima_d_nsum", "tajima_d_mut"),
+                    "^nsum=(\\d+),mut=(\\d+)$", convert = TRUE)
+        }
+
+        df %>%
+          rename_with(~ paste0(stat_type, "_", .x, recycle0 = TRUE),
+                      any_of(shared_cols)) %>%
+          pivot_longer(-c(pop1, pop2, chromosome, window_pos_1, window_pos_2),
+                       names_to = "statistic", values_to = "value")
       }
 
-      bind_rows(pixy_df) %>%
+      pixy_files[grepl(stat_pattern, basename(pixy_files))] %>%
+        lapply(read_pixy_file) %>%
+        bind_rows() %>%
         arrange(pop1, pop2, chromosome, window_pos_1, statistic)
     }
 
@@ -56,17 +65,39 @@ For example, the below code converts all the pixy files found in the folder 'out
 This results in a data frame (pixy_df) that looks like this:
 
 .. parsed-literal::
-    pop1 pop2 chromosome window_pos_1 window_pos_2         statistic       value
-    BFS  KES          X            1        10000           avg_dxy 1.519710e-03
-    BFS  KES          X            1        10000        avg_wc_fst 1.224767e-01
-    BFS  KES          X            1        10000 count_comparisons 9.436012e+06
-    BFS  KES          X            1        10000       count_diffs 1.434000e+04
-    BFS  KES          X            1        10000     count_missing 2.649188e+06
-    BFS  KES          X            1        10000          no_sites 8.049000e+03
-    BFS  KES          X            1        10000           no_snps 1.310000e+02
-    BFS  KES          X        10001        20000           avg_dxy 2.453347e-03
-    BFS  KES          X        10001        20000        avg_wc_fst 1.479964e-01
-    
+    pop1 pop2 chromosome window_pos_1 window_pos_2             statistic       value
+    BFS  KES          X            1        10000               avg_dxy 1.519710e-03
+    BFS  KES          X            1        10000            avg_wc_fst 1.224767e-01
+    BFS  KES          X            1        10000 dxy_count_comparisons 9.436012e+06
+    BFS  KES          X            1        10000       dxy_count_diffs 1.434000e+04
+    BFS  KES          X            1        10000     dxy_count_missing 2.649188e+06
+    BFS  KES          X            1        10000          dxy_no_sites 8.049000e+03
+    BFS  KES          X            1        10000               no_snps 1.310000e+02
+    BFS  KES          X        10001        20000               avg_dxy 2.453347e-03
+    BFS  KES          X        10001        20000            avg_wc_fst 1.479964e-01
+
+Columns that appear in more than one output file are prefixed with the
+file they came from: ``no_sites`` becomes ``pi_no_sites``,
+``dxy_no_sites``, ``watterson_theta_no_sites`` or ``tajima_d_no_sites``;
+``count_diffs``, ``count_comparisons`` and ``count_missing`` become
+``pi_count_*`` or ``dxy_count_*``; and ``raw_watterson_theta`` becomes
+``watterson_theta_raw_watterson_theta`` or
+``tajima_d_raw_watterson_theta``. If the Tajima's *D* file was written with
+``--tajima_components``, its ``tajima_d_components`` column is split into
+``tajima_d_nsum`` and ``tajima_d_mut``. Without the prefixes, filtering on ``pop1``
+would mix π and d\ :sub:`XY` counts (``pop1 == "BFS"`` matches both the
+BFS π rows and the BFS vs. KES d\ :sub:`XY` rows). With the prefixes,
+counts can be summed straight from the long data frame (see
+:ref:`post-hoc-aggregating`). For example, genome-wide π for BFS:
+
+.. code:: r
+
+    pixy_df %>%
+      filter(pop1 == "BFS") %>%
+      pivot_wider(names_from = statistic, values_from = value) %>%
+      summarise(pi = sum(pi_count_diffs, na.rm = TRUE) /
+                     sum(pi_count_comparisons, na.rm = TRUE))
+
 Single chromosome view
 ======================
 

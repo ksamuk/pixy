@@ -94,9 +94,11 @@ Optional
 
 **--tajima_components**
     Include the Tajima's *D* aggregation components in the Tajima's *D*
-    output table. This adds ``tajima_d_s_counts``, a comma-separated list
-    of ``observed_alleles:segregating_sites`` pairs that can be summed
-    across windows to recompute the Tajima's *D* denominator.
+    output table. This adds ``tajima_d_components``, formatted
+    ``nsum=<int>,mut=<int>`` (the summed observed allele count and the total
+    mutation count). Both fields can be summed across windows, together with
+    ``no_sites``, to recompute the Tajima's *D* denominator exactly. See
+    :ref:`post-hoc-aggregating`.
 
 **--include_multiallelic_snps**
     Include sites with more than two alleles in the calculation. Disabled by

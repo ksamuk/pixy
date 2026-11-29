@@ -153,6 +153,8 @@ for multiallelic data and for comparison with other tools.
     diagnostic and is not used as the denominator of
     ``avg_watterson_theta``.
 
+.. _tajima-d-output:
+
 Tajima's *D* (tajima_d)
 -----------------------
 
@@ -211,6 +213,8 @@ Working with pixy output data
 For plotting workflows (long-format conversion, multi-statistic
 panels, genome-wide plots) see :doc:`plotting`.
 
+.. _post-hoc-aggregating:
+
 Post-hoc aggregating
 --------------------
 
@@ -218,6 +222,24 @@ If you want to combine information across windows after the fact
 (e.g. by averaging), **do not** simply average the per-window summary
 statistics. Instead, sum the raw counts or components and recompute the
 statistic.
+
+.. warning::
+
+    Several output files use the same column names for different
+    quantities. ``count_diffs``, ``count_comparisons`` and ``count_missing``
+    are in both the ``pi`` and ``dxy`` files, ``no_sites`` is in the ``pi``,
+    ``dxy``, ``watterson_theta`` and ``tajima_d`` files, and
+    ``raw_watterson_theta`` is in both the ``watterson_theta`` and
+    ``tajima_d`` files. For example, ``count_diffs`` counts differences
+    within a population in the ``pi`` file, but between two populations in
+    the ``dxy`` file, so the two must never be summed together.
+
+    The ``pixy_to_long()`` helper in :doc:`plotting` keeps them apart by
+    prefixing shared columns with their file type (e.g. ``pi_count_diffs``,
+    ``dxy_count_diffs``), so you can aggregate all statistics from one
+    combined data frame. If you combine the files some other way, note
+    that filtering by population alone does not separate them:
+    ``pop1 == "A"`` also matches the ``dxy`` rows for A vs. B.
 
 Pi (pi)
 ^^^^^^^
@@ -275,66 +297,51 @@ Tajima's D (tajima_d)
 Tajima's *D* cannot be exactly aggregated post hoc from the default output
 columns because ``tajima_d_stdev`` is not additive. Do not average
 ``tajima_d`` values across windows. To enable exact post-hoc aggregation,
-run with ``--tajima_components`` and sum ``tajima_d_s_counts`` by observed
-allele count across the windows being combined.
+run with ``--tajima_components``. This adds a ``tajima_d_components``
+column, formatted ``nsum=<int>,mut=<int>`` (see :ref:`the column
+description <tajima-d-output>`). Both fields are additive across windows.
 
-Each ``tajima_d_s_counts`` entry is one or more
-``observed_alleles:segregating_sites`` pairs. Here ``observed_alleles`` is
-the number of called alleles at those segregating sites, not the number of
-diploid individuals. For example, if two windows report
-``tajima_d_s_counts`` as ``8:3,10:12`` and ``8:2,12:5``, combine them as
-``8:5,10:12,12:5`` before recomputing the denominator.
+To combine a set of windows, sum ``raw_pi``, ``raw_watterson_theta``,
+``no_sites``, ``nsum`` and ``mut`` across them, then recompute the
+denominator once from the totals. The denominator is Tajima's (1989)
+standard deviation, evaluated at the mean observed allele count
+*n* = round(``nsum`` / ``no_sites``) and the total mutation count
+*s* = ``mut``:
 
-This R helper mirrors the denominator calculation used by ``pixy``. Pass
-``aggregate_tajima_d()`` a data frame containing the windows to combine:
+.. parsed-literal::
+
+    tajima_d_stdev = sqrt(e1 * s + e2 * s * (s - 1))
+    tajima_d = (sum(raw_pi) - sum(raw_watterson_theta)) / tajima_d_stdev
+
+where ``e1`` and ``e2`` are Tajima's constants for *n* (computed in the
+helper below). For example, if two windows report ``no_sites`` of 1000 and
+1000 and ``tajima_d_components`` of ``nsum=8000,mut=15`` and
+``nsum=10200,mut=20``, the combined window has ``no_sites`` = 2000,
+``nsum`` = 18200 and ``mut`` = 35, so *n* = round(18200 / 2000) = 9 and
+*s* = 35. Do not compute a separate *n* for each window and sum the
+resulting standard deviations; the mean observed allele count must be
+taken over the pooled totals.
+
+If ``tajima_d_stdev`` is undefined (no sites, no mutations, or *n* < 2),
+the aggregated Tajima's *D* is undefined and should be reported as ``NA``.
+
+These R helpers mirror the calculation used by ``pixy``.
+``calc_tajima_d_stdev()`` recomputes the denominator from summed
+components. ``aggregate_tajima_d()`` takes a ``tajima_d.txt`` file as read
+by ``read_delim()`` and combines all windows within each group (or all
+windows, if the data frame is not grouped):
 
 .. code:: r
 
-    parse_tajima_d_s_counts <- function(value) {
-      if (length(value) == 0 || is.na(value)) {
-        return(setNames(numeric(), character()))
-      }
+    calc_tajima_d_stdev <- function(nsum, no_sites, mut) {
+      # Like pixy, R's round() rounds halves to the even number
+      n <- round(nsum / no_sites)
 
-      value <- as.character(value)
-      if (value == "" || value == "NA") {
-        return(setNames(numeric(), character()))
-      }
-
-      counts <- setNames(numeric(), character())
-      for (item in strsplit(value, ",", fixed = TRUE)[[1]]) {
-        pair <- strsplit(item, ":", fixed = TRUE)[[1]]
-        n <- pair[1]
-        old <- counts[n]
-        if (is.na(old)) {
-          old <- 0
-        }
-        counts[n] <- old + as.numeric(pair[2])
-      }
-      counts
-    }
-
-    combine_tajima_d_s_counts <- function(values) {
-      total <- setNames(numeric(), character())
-      for (value in values) {
-        counts <- parse_tajima_d_s_counts(value)
-        for (n in names(counts)) {
-          old <- total[n]
-          if (is.na(old)) {
-            old <- 0
-          }
-          total[n] <- old + counts[n]
-        }
-      }
-      total
-    }
-
-    calc_tajima_d_stdev <- function(s_counts) {
-      stdev <- 0
-      for (n_name in names(s_counts)) {
-        n <- as.integer(n_name)
-        s <- as.numeric(s_counts[n_name])
-        if (is.na(n) || n < 2 || s <= 0) {
-          next
+      vapply(seq_along(n), function(j) {
+        n <- n[j]
+        s <- mut[j]
+        if (!is.finite(n) || n < 2 || s <= 0) {
+          return(NA_real_)
         }
 
         i <- seq_len(n - 1)
@@ -347,43 +354,58 @@ This R helper mirrors the denominator calculation used by ``pixy``. Pass
         e1 <- c1 / a1
         e2 <- c2 / (a1^2 + a2)
 
-        stdev <- stdev + sqrt((e1 * s) + (e2 * s * (s - 1)))
-      }
-      stdev
+        sqrt((e1 * s) + (e2 * s * (s - 1)))
+      }, numeric(1))
     }
 
-    aggregate_tajima_d <- function(rows) {
-      raw_pi <- sum(rows$raw_pi, na.rm = TRUE)
-      raw_watterson_theta <- sum(rows$raw_watterson_theta, na.rm = TRUE)
-      s_counts <- combine_tajima_d_s_counts(rows$tajima_d_s_counts)
-      tajima_d_stdev <- calc_tajima_d_stdev(s_counts)
-      tajima_d <- if (tajima_d_stdev <= 0) {
-        NA_real_
-      } else {
-        (raw_pi - raw_watterson_theta) / tajima_d_stdev
+    aggregate_tajima_d <- function(tajima_df) {
+      components <- tajima_df$tajima_d_components
+      if (any(!is.na(components) &
+              !grepl("^nsum=\\d+,mut=\\d+$", components))) {
+        stop("Unrecognized tajima_d_components value. Files from ",
+             "pixy <= 2.2.1 use an older format that cannot be ",
+             "aggregated exactly. Re-run pixy with --tajima_components.")
       }
 
-      data.frame(
-        tajima_d = tajima_d,
-        no_sites = sum(rows$no_sites, na.rm = TRUE),
-        raw_pi = raw_pi,
-        raw_watterson_theta = raw_watterson_theta,
-        tajima_d_stdev = tajima_d_stdev
-      )
+      tajima_df %>%
+        extract(tajima_d_components, c("nsum", "mut"),
+                "^nsum=(\\d+),mut=(\\d+)$", convert = TRUE) %>%
+        summarise(across(c(no_sites, raw_pi, raw_watterson_theta, nsum, mut),
+                         ~ sum(.x, na.rm = TRUE)),
+                  .groups = "drop") %>%
+        mutate(tajima_d_stdev = calc_tajima_d_stdev(nsum, no_sites, mut),
+               tajima_d = (raw_pi - raw_watterson_theta) / tajima_d_stdev)
     }
 
-The final calculation is:
+For example, to compute Tajima's *D* for each population and chromosome:
 
-.. parsed-literal::
+.. code:: r
 
-    (sum(raw_pi) - sum(raw_watterson_theta)) / recomputed_tajima_d_stdev
+    read_delim("output/pixy_tajima_d.txt", delim = "\t") %>%
+      group_by(pop, chromosome) %>%
+      aggregate_tajima_d()
 
-If ``recomputed_tajima_d_stdev`` is zero, the aggregated Tajima's *D* is
-undefined and should be reported as ``NA``. Sum ``no_sites`` across windows
-for the aggregated site count. The important detail is that
-``tajima_d_stdev`` itself is not summable; ``tajima_d_s_counts`` is the
-summable denominator component.
+If you are working from ``pixy_to_long()`` output (see :doc:`plotting`),
+the same components are available as ``raw_pi``,
+``tajima_d_raw_watterson_theta``, ``tajima_d_no_sites``,
+``tajima_d_nsum`` and ``tajima_d_mut``, and can be passed to
+``calc_tajima_d_stdev()`` directly:
+
+.. code:: r
+
+    pixy_df %>%
+      filter(statistic %in% c("raw_pi", "tajima_d_raw_watterson_theta",
+                              "tajima_d_no_sites", "tajima_d_nsum",
+                              "tajima_d_mut")) %>%
+      group_by(pop1, chromosome, statistic) %>%
+      summarise(value = sum(value, na.rm = TRUE), .groups = "drop") %>%
+      pivot_wider(names_from = statistic, values_from = value) %>%
+      mutate(tajima_d_stdev = calc_tajima_d_stdev(tajima_d_nsum,
+                                                  tajima_d_no_sites,
+                                                  tajima_d_mut),
+             tajima_d = (raw_pi - tajima_d_raw_watterson_theta) /
+               tajima_d_stdev)
 
 When ``pixy`` internally chunks a large requested window, it uses the same
-segregating-site counts by observed allele count to recompute
-``tajima_d_stdev`` for the requested output window.
+summed components to recompute ``tajima_d_stdev`` for the requested output
+window.
