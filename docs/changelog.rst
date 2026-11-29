@@ -6,6 +6,54 @@ Explanations of major changes to ``pixy`` are listed below. For up-to-date
 info on minor versions and bugfixes, see the release notes on GitHub:
 https://github.com/ksamuk/pixy/releases
 
+pixy 2.2.6
+==========
+
+The 2.2.5 tag was released with its version string left at ``2.2.4``, so
+builds from that tag report ``pixy 2.2.4`` from ``pixy --version`` and in
+output headers. 2.2.6 includes all of the 2.2.5 fixes below, with the
+correct version string.
+
+Bug fixes (from 2.2.5)
+----------------------
+
+- **gVCF: symbolic ALT alleles are no longer counted as alleles.**
+  ``<NON_REF>`` and ``<*>`` are discounted when counting alleles, so
+  single-site blocks and SNPs with a trailing ``<NON_REF>`` are no longer
+  dropped. Genotype calls to a symbolic allele are treated as missing.
+- **Hudson F**\ :sub:`ST` **reports negative estimates instead of NA.** A
+  window is now NA only when the denominator is not positive. Sites with a
+  single observed allele are dropped from the denominator as well as the
+  numerator. Aggregated Weir & Cockerham and Hudson F\ :sub:`ST` are NA
+  under the same condition as the single-pass estimate.
+- **Tajima's D with** ``--wisp_bed``: invariant-site allele counts are now
+  merged along with the site count, so the denominator is defined after
+  window aggregation.
+- **The last site of an interval is no longer dropped** when the interval
+  is exactly one site longer than a window, or ends on a window start. This
+  includes the final site of every ``--window_size 1`` run.
+- **π and d**\ :sub:`xy`: sites carrying only the second or later ALT
+  allele are now counted in ``no_sites``. ``avg_pi`` and ``avg_dxy`` are
+  unchanged.
+
+Documentation
+-------------
+
+- **Post-hoc aggregation no longer mixes π and d**\ :sub:`xy` **counts
+  (issue #231).** The ``pi`` and ``dxy`` files share column names such as
+  ``count_diffs`` and ``count_comparisons``, so the ``pixy_to_long()``
+  helper in :doc:`plotting` merged them, and filtering on a population then
+  summed π and d\ :sub:`xy` counts together. ``pixy_to_long()`` now prefixes
+  shared columns with their file type (e.g. ``pi_count_diffs``,
+  ``dxy_count_diffs``), handles output prefixes that contain underscores,
+  skips non-pixy files, and keeps the ``--tajima_components`` columns as
+  ``tajima_d_nsum`` and ``tajima_d_mut``.
+- **The Tajima's D post-hoc aggregation guide is updated for the current**
+  ``tajima_d_components`` **format** (``nsum=<int>,mut=<int>``, introduced
+  in 2.2.2). The guide and its R helper previously described the older
+  ``tajima_d_s_counts`` column. The ``--tajima_components`` entry in
+  :doc:`arguments` and ``pixy --help`` are corrected in the same way.
+
 pixy 2.2.4
 ==========
 
